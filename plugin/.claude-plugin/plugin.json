@@ -1,0 +1,10 @@
+{
+  "name": "hitome",
+  "version": "0.1.0",
+  "description": "Claude Code のセッションの始まりから今までの経緯を、図1枚にしてブラウザで開くスキル",
+  "author": {
+    "name": "aranunara"
+  },
+  "repository": "https://github.com/aranunara/hitome",
+  "license": "MIT"
+}

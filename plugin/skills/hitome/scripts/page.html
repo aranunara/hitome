@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ひとめ</title>
+<meta name="claude:search" content="1つの AI セッションの始まりから今までを、横の路線図1枚で追うページ。1行が1つの作業で、人間の選択、選ばなかった案、方針の変更、別のペインに渡した部分、今の状態と回答待ちを、時刻の順に示す。矢印キーで発言をたどる。session overview、timeline、経緯。">
+<meta name="viewport" content="width=1280">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#151515);--ink:light-dark(#1a1a1a,#ededed);--sub:light-dark(#5c5c5c,#a8a8a8);--line:light-dark(#8c8c8c,#7a7a7a);--soft:light-dark(#d0d0d0,#444444);--seal:light-dark(#b3261e,#f08a7e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;margin:0;padding:0}
+html,body{height:100%}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.4 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;max-width:1680px;margin:0 auto;padding:16px 48px;line-break:strict}
+nav{flex:none;display:flex;flex-wrap:wrap;gap:0 min(24px,1.3vw);margin-bottom:12px}
+button{font:inherit;color:inherit;background:none;border:0;text-align:left;cursor:pointer}
+nav button{font-size:14px;color:var(--sub);padding:4px 0;border-bottom:2px solid transparent;white-space:nowrap}
+nav button[aria-pressed=true]{color:var(--ink);border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:4px}
+h1{flex:none;font-size:24px;font-weight:600;text-wrap:balance;word-break:auto-phrase;margin-bottom:8px}
+#sub{flex:none;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:0 24px;white-space:normal;word-break:auto-phrase}
+#g{flex:1;min-height:0;position:relative}
+.s{position:absolute;left:0;top:0;transform-origin:0 0}
+.s svg{position:absolute;left:0;top:0;overflow:visible}
+.nb{white-space:nowrap}
+.s p{position:absolute;word-break:auto-phrase;overflow-wrap:anywhere}
+.late{opacity:.16}
+.s .void{color:var(--sub)}
+.sm,.s small{font-size:14px;font-weight:400;color:var(--sub)}
+.s small{display:block}
+.sm,.one,.one small{white-space:nowrap}
+.one small{display:inline;margin-left:16px}
+.b{font-weight:600}
+.now{font-size:20px;font-weight:600}
+.low{font-size:16px;line-height:1.2}
+.now span{display:block}
+.now:not(.low) span span{margin-top:4px}
+.now .li{padding-left:1em;text-indent:-1em}
+.now .li::before{content:'・'}
+.ask,.s .ask small{color:var(--seal)}
+li{display:flex;align-items:center;gap:12px;font-size:14px;color:var(--sub)}
+li svg{flex:none}
+footer{flex:none}
+#said{height:64px;padding-top:12px;border-top:1px solid var(--soft);overflow:hidden;overflow-wrap:anywhere}
+#said time{color:var(--sub);margin-right:16px}
+#said.off{color:var(--sub);font-size:14px}
+#key{list-style:none;display:flex;flex-wrap:wrap;gap:0 24px;white-space:nowrap}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<nav id="ses"></nav>
+<h1 id="title"></h1>
+<p id="sub" class="sm"></p>
+<main id="g"></main>
+<footer id="foot"><p id="said" aria-live="polite"></p><ul id="key"></ul></footer>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+{
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},ALL=JSON.parse($('data').textContent);
+const hm=t=>t.slice(11,16),day=t=>+t.slice(5,7)+'/'+ +t.slice(8,10),BIG={選択:1,変更:1};
+const gapText=(a,b)=>{const m=Math.round((new Date(b)-new Date(a))/6e4);return m<60?`${m}分後`:m<1440?`約${Math.round(m/60)}時間後`:`約${Math.round(m/1440)}日後`};
+/* 人間の発言は白抜きの丸(大きいものは選択)。AI の作業は線で、別のペインの間は二重線 */
+const ring=(x,y,r,w,c='var(--ink)')=>`<circle cx="${x}" cy="${y}" r="${r}" fill="var(--bg)" stroke="${c}" stroke-width="${w}"/>`,dot=(x,y,r=8)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="var(--line)"/>`;
+const cross=(x,y,k=1)=>`<circle cx="${x}" cy="${y}" r="${11*k}" fill="var(--bg)"/><path d="M${x-7*k} ${y-7*k}l${14*k} ${14*k}m0 ${-14*k}l${-14*k} ${14*k}" stroke="var(--ink)" stroke-width="${4*k}"/>`;
+const seg=(d,away,k=1)=>`<path d="${d}" fill="none" stroke="var(--bg)" stroke-width="${16*k}"/><path d="${d}" fill="none" stroke="var(--line)" stroke-width="${(away?10:4)*k}"/>`+(away?`<path d="${d}" fill="none" stroke="var(--bg)" stroke-width="${4*k}"/>`:'');
+const dots=d=>`<path d="${d}" fill="none" stroke="var(--line)" stroke-width="4" stroke-linecap="round" stroke-dasharray="0 9"/>`;
+const bar=(d,w=6)=>`<path d="${d}" fill="none" stroke="var(--ink)" stroke-width="${w}"/>`,thin=(d,c='line',w=2)=>`<path d="${d}" fill="none" stroke="var(--${c})" stroke-width="${w}"/>`;
+const head=(x,y,ask,k=1,down)=>ask?ring(x,y,10*k,6*k,'var(--seal)'):`<path d="${down?`M${x-12*k} ${y-8*k}h${24*k}l${-12*k} ${16*k}z`:`M${x-6*k} ${y-12*k}l${16*k} ${12*k}l${-16*k} ${12*k}z`}" fill="var(--ink)"/>`;
+
+/* 作業の数が多いときは、終わった作業を1行にまとめる。名前の付いた出来事が無いもの、古いものから順にまとめる */
+function rowsOf(D,max){
+  const R=D.rows.map((r,j)=>({...r,j,ends:r.end?[r.end]:[],start:r.items[0],says:D.said.filter(s=>s.row===j)})),link=r=>r.end?.kind==='変更'||r.start.kind==='変更';let F=[];
+  if(R.length>max){const c=R.filter(r=>r.end).sort((a,b)=>(link(a)-link(b))||(a.items.some(o=>o.name)-b.items.some(o=>o.name))||a.end.n-b.end.n);F=c.slice(0,R.length-max+1)}
+  const K=R.filter(r=>!F.includes(r));if(F.length>1){const it=F.flatMap(r=>r.items.filter(o=>o.kind!=='渡す'&&o.kind!=='戻す').map(o=>o.kind==='依頼'?{...o,kind:'他'}:o)).sort((a,b)=>a.n-b.n);
+    K.push({name:'ほかに終わった作業',count:F.length,items:it,start:it[0],says:F.flatMap(r=>r.says).sort((a,b)=>a.n-b.n),ends:F.map(r=>r.end),end:F.map(r=>r.end).sort((a,b)=>b.n-a.n)[0],now:null,fold:true})}else K.push(...F);
+  K.sort((a,b)=>a.start.n-b.start.n);
+  /* 目的を変えた先の行は、元の行のすぐ下に置く。つなぐ線がほかの行を横切らない */
+  const kid=new Map,out=[];for(const r of K){r.from=r.start.kind==='変更'&&!r.fold?K.find(q=>!q.fold&&q!==r&&q.end?.id===r.start.id)||null:null;if(r.from)kid.set(r.from,r)}
+  const walk=r=>{out.push(r);if(kid.has(r))walk(kid.get(r))};K.filter(r=>!r.from).forEach(walk);return out}
+
+/* 距離の下限 [前, 後, 距離] と右端の上限を満たす位置を求める。余りは weight に従って配る。満たせなければ null */
+function solve(n,C,lo,hi,U,weight=t=>t){
+  const by=Array.from({length:n},()=>[]),fw=Array.from({length:n},()=>[]),A=Array(n).fill(lo),B=Array(n).fill(hi);C.forEach(([a,b,d])=>{by[b].push([a,d]);fw[a].push([b,d])});
+  for(let i=0;i<n;i++)for(const[a,d]of by[i])A[i]=Math.max(A[i],A[a]+d);
+  for(let i=n-1;i>=0;i--){if(U?.[i]!=null)B[i]=Math.min(B[i],U[i]);for(const[b,d]of fw[i])B[i]=Math.min(B[i],B[b]-d)}
+  if(A.some((v,i)=>v>B[i]+.01))return null;return A.map((v,i)=>v+(B[i]-v)*(n>1?weight(i/(n-1)):0))}
+/* 線から下げる名前を、右から順に空いている段へ置く。左の名前ほど下の段になり、引き出し線がほかの名前を横切らない */
+/* G は、隣り合う名前の間隔の列。収まらないときは、広い間隔から外す。続けて外すほど段が深くなるので、続けて外す数を1から順に増やす */
+let soft=false; /* 丸の下に細い印が隠れることを許すか。小さくしても収まらないときだけ許す */
+const roomy=(n,C,S,lo,hi,U,w,G=[])=>{for(const sp of soft?[S,S.map(([a,b,w])=>[a,b,w*.7]),...(soft>1?[[]]:[])]:[S])for(let run=0;run<(sp.length&&soft?4:12);run++){const K=G.map(g=>g.map(q=>({q,on:1}))),all=K.flatMap((g,i)=>g.map((c,j)=>({c,g,j}))).sort((a,b)=>b.c.q[2]-a.c.q[2]);
+  for(let k=-1;k<all.length;k++){if(k>=0){const{c,g,j}=all[k];let m=1;for(let i=j-1;i>=0&&!g[i].on;i--)m++;for(let i=j+1;i<g.length&&!g[i].on;i++)m++;if(m>run)continue;c.on=0}const X=solve(n,C.concat(sp,K.flat().filter(c=>c.on).map(c=>c.q)),lo,hi,U,w);if(X)return X;if(!run)break}}return null};
+/* 丸の下に、隣の細い印が隠れない間隔 */
+const space=(R,col,n,small,k=1)=>{const g=Array(n).fill(1.5),o=[];R.forEach(r=>{if(small)r.says.forEach(q=>{const i=col.get(q.n);g[i]=Math.max(g[i],8)});r.items.forEach(q=>{const i=col.get(q.n);g[i]=Math.max(g[i],BIG[q.kind]?14:q.kind==='問題'?11:'渡す戻す'.includes(q.kind)?(q.near?0:4):8)});r.ends.forEach(q=>{const i=col.get(q.n);g[i]=Math.max(g[i],q.kind==='変更'?14:9)})});for(let i=1;i<n;i++)o.push([i-1,i,(g[i-1]+g[i])*k]);return o};
+function tiers(L,max,pad=8){const T=[];for(const l of[...L].sort((a,b)=>b.x-a.x)){let k=0;for(;;k++){if(k>=max)return null;const hit=(T[k]||[]).some(q=>l.a<q.b+6&&q.a<l.b+6),over=T.slice(k+1).flat().some(q=>q.x>l.a-pad&&q.x<l.b+pad);if(!hit&&!over)break;if((T[k]||[]).some(q=>l.x+pad>q.a&&l.x-pad<q.b))return null}l.k=k;(T[k]=T[k]||[]).push(l)}
+  let y=0;T.forEach(t=>{const h=Math.max(...t.map(l=>l.h));t.forEach(l=>{l.y=y;l.H=h});y+=h+4});return y}
+
+/* 描く場所。収まらないときだけ、全体を同じ割合で小さくする */
+function stage(host,W,H,D,at,fn){const cut=at<D.said.length?D.said[at].n:Infinity;const S1=[1,.97,.94,.91,.88,.85],tries=[7,6,5,4,3].filter(m=>m===7||m<D.rows.length).flatMap(m=>[...[0,1].flatMap(t=>S1.map(s=>[s,m,t])),...[[.82,1],[.79,1],[.76,1],[.82,2],[.79,2],[.76,2],[.73,1],[.7,1]].map(([s,t])=>[s,m,t])]).concat([.91,.88,.85,.82,.79,.76,.73,.7,.67,.64].map(s=>[s,3,2]));for(const[s,max,tight]of tries){soft=tight>1&&s>.79?1:tight;host.replaceChildren();const G=el('div','s'),w=W/s,h=H/s;G.style.cssText=`width:${w}px;height:${h}px;transform:scale(${s})`;host.append(G);let L='',M='';const seen=new Set;
+    const c={W:w,H:h,s,at,max,tight,clear(){G.replaceChildren();L='';M='';seen.clear()},under(x,n=-1){L=(n>cut?`<g class="late">${x}</g>`:x)+L},late:n=>n>cut,line(x,n=-1){L+=n>cut?`<g class="late">${x}</g>`:x},mark(x,n=-1){M+=n>cut?`<g class="late">${x}</g>`:x},
+      put(e,x,y,n=-1,mw){if(mw)e.style.maxWidth=mw+'px';e.style.left=x+'px';e.style.top=y+'px';if(n>cut)e.classList.add('late');if(e.parentNode!==G)G.append(e);return e},
+      size(e,mw){if(mw)e.style.maxWidth=mw+'px';e.style.left='0px';e.style.top='0px';G.append(e);if(mw&&e.scrollWidth>e.offsetWidth)e.style.maxWidth=e.scrollWidth+1+'px';return{e,w:e.offsetWidth+1,h:e.offsetHeight}},
+      /* 人間の発言の印。クリックで原文を出すため、発言の番号と位置を持たせる */
+      say(o,x,y,k=1,tick,up){const h=D.said.findIndex(q=>q.id===o.id);if(h<0)return;const sel=h===at,on=BIG[o.kind];seen.add(h);const z=o.void?'var(--line)':'var(--ink)';
+        c.mark(`<g data-h="${h}" data-x="${x*s}" data-y="${y*s}">`+(tick&&!on?`<path d="${up?`M${x-6*k} ${y}h${12*k}`:`M${x} ${y-6*k}v${12*k}`}" stroke="var(--bg)" stroke-width="${3*k}"/><path d="${up?`M${x-6*k} ${y}h${12*k}`:`M${x} ${y-6*k}v${12*k}`}" stroke="var(--ink)" stroke-width="${1.5*k}"/>`:ring(x,y,(on?10:5)*k,(on?6:3)*k,z))+(sel?`<circle cx="${x}" cy="${y}" r="${(on?18:13)*k}" fill="none" stroke="var(--ink)" stroke-width="2"/>`:'')+'</g>',o.n)}};
+    const used=fn(c,D);if(used!=null&&used<=h+.5||s<=.64){const t=document.createElement('template');t.innerHTML=`<svg width="${w}" height="${Math.min(h,used??h)}" aria-hidden="true">${L}${M}</svg>`;G.prepend(t.content);host.dataset.s=s;host.dataset.ok=used!=null&&used<=h+.5?1:0;G.style.height=Math.min(h,used??h)+'px';G.style.top=Math.max(0,(H-(used??h)*s)/2)+'px';return}}}
+const dense=D=>D.said.length>15,multi=D=>day(D.said[0]?.t||D.now)!==day(D.said.at(-1)?.t||D.now);
+/* 図に置く時点を、出来事の順に集める */
+function columns(D,R){const m=new Map;R.forEach(r=>{r.items.forEach(o=>m.set(o.n,o.t));r.says.forEach(o=>m.set(o.n,o.t));r.ends.forEach(o=>m.set(o.n,o.t))});const N=[...m.keys()].sort((a,b)=>a-b);return{N,T:N.map(k=>m.get(k)),col:new Map(N.map((k,i)=>[k,i]))}}
+/* 日付の変わり目。1日の中のセッションでは、30分以上空いた所を長い順に4つまで */
+function breaks(D,T){const o=[];for(let i=1;i<T.length;i++)if(day(T[i])!==day(T[i-1]))o.push({i,x:day(T[i]),d:1});if(o.length)return o;for(let i=1;i<T.length;i++){const g=new Date(T[i])-new Date(T[i-1]);if(g>=18e5)o.push({i,g,x:gapText(T[i-1],T[i])})}return o.sort((a,b)=>b.g-a.g).slice(0,4).sort((a,b)=>a.i-b.i)}
+const plain=(r,D)=>{const s=new Set(r.items.filter(o=>o.kind!=='戻す').map(o=>o.id).concat(r.ends.map(o=>o.id)));return r.says.filter(o=>!s.has(o.id)).map(o=>({...o,kind:'他'})).concat(r.items.filter(o=>o.kind==='他')).sort((a,b)=>a.n-b.n)};
+const nb=(e,...a)=>{e.append(...a.map(t=>t.endsWith('が')||t.endsWith('に')||t.endsWith('で')?el('span','nb',t):t));return e},by=w=>w.trim()==='AI'?'このセッション':w.trim(),nowWho=q=>q.ask?'人間の回答待ち':q.pr?q.pr:q.alive?q.who+'が作業中':q.go?'次は'+q.who+'が動く':q.who+'は停止中',noText=a=>'不採用: '+a.join('、'),count=r=>r.fold?`${r.count}件(担当は省略)`:'';
+function nowLabel(r,low){const q=r.now,e=el('p','now'+(q.ask?' ask':'')+(low?' low':''));e.append(el('small','',nowWho(q)),q.wait?.length&&q.ask?el('span','li',q.name):q.name);if(q.wait?.length){const d=el('span',q.ask?'':'ask');if(!q.ask)d.append(el('small','','人間の回答待ち'));q.wait.forEach(n=>d.append(el('span',q.ask||q.wait.length>1?'li':'',n)));e.append(d)}return e}
+
+/* 横の路線図 */
+/* 作業が多いときは、時間の重ならない作業を同じ行に並べる。それでも行が足りなければ、終わった作業を1行にまとめる。名前が2段に収まらないときは、少し縮小してから3段目を使う */
+function road(c,D){const W=c.tight>1?[0,104,128]:c.tight?[0]:[0,112,100],O=[];for(const lanes of D.rows.length>c.max?[2,3,0]:[0])for(const[deep,w]of[...W.map(w=>[1,w]),...(c.s>.92&&!c.tight?[]:(c.tight>1?[...W,0]:[0]).map(w=>[9,w]))])O.push({lanes,deep,w});for(const o of O){c.clear();const h=road1(c,D,o);if(h!=null&&h<=c.H+.5)return h}return null}
+/* 行の線を、担当(0 このセッション、1 別のペイン)と停止(2)の区間に分ける。「別のペイン」と「停止」は、線を途切れさせてその間に書く。始まりの時刻を線の上に出していない区間は「11:30〜11:44 別のペイン」と書く。始まりだけだと、文字の下に続く線も別のペインと読まれる。二重線が短くて入らないときは e を残し、下に置く */
+function spans(c,D,r,P,X,col,NX){
+  /* 渡した位置と戻した位置は、前後の出来事の間を実際の時刻で分けた所に置く */const at2=p=>{if(!p.hid||p.child||P.some(q=>q.i===p.i&&!q.hid))return X[p.i];const a=P.filter(q=>q.i<p.i&&!q.hid).at(-1),b=P.find(q=>q.i>p.i&&!q.hid),x0=a?X[a.i]:X[p.i],x1=b?X[b.i]:NX-24,t0=+new Date(a?a.o.t:p.o.t),t1=+new Date(b?b.o.t:D.now),f=t1>t0?(new Date(p.o.t)-t0)/(t1-t0):0;return Math.min(Math.max(x0+16,x0+(x1-x0)*f),Math.max(x0+2,x1-16))};
+  const o=[],V=P.filter(p=>!p.tick);let k=0,run=null,tail=false;V.forEach((p,j)=>{const x=at2(p),K=p.o.kind,q=V[j+1],to=q?at2(q):r.now?NX-24:r.fold?X[col.get(r.end.n)]:x,z={渡す:1,戻す:0,止:2}[K];if(z!=null&&z!==k||!run){k=z??k;if(run)run.to=hm(p.o.t);o.push(run={S:[],k,from:hm(p.o.t)});const v=V.slice(0,j).filter(q=>!q.hid).at(-1);if(k&&p.hid&&p.o.near&&v&&hm(v.o.t)!==hm(p.o.t))run.at=hm(p.o.t)}if(p.o.tail)run.tail=true;if(to>x)run.S.push([p.child?x+16:x,to,p.o.n])});
+  return o.filter(u=>u.S.length).map(u=>{if(!u.k||u.tail||r.fold)return u;const nm=u.k===1?'別のペイン':'停止',a=u.S[0][0],b=u.S.at(-1)[1],B=P.filter(p=>!p.hid&&X[p.i]>a-1&&X[p.i]<b+1).map(p=>{const h=p.tick?6:BIG[p.o.kind]?15:12;return[X[p.i]-h,X[p.i]+(p.no?32:h)]});let e,w,best;if(!u.at&&u.k===1&&!P.some(p=>p.tick)){const q=c.size(el('p','sm',nm)),G=[];let v=a;[...B,[b,b]].forEach(([l,h])=>{if(l-v>=16)G.push(l-v);v=Math.max(v,h)});q.e.remove();if(G.length>1&&G.some(g=>g<q.w+18))u.at=u.from}if(u.at)u.at+=`〜${u.to||''} `;for(const t of u.at?[u.at+nm,nm]:[nm]){e?.remove();e=el('p','sm',t);w=c.size(e).w;best=null;let v=a;[...B,[b,b]].forEach(([l,h])=>{if(l-v>=w+(u.k===1?28:16)&&(!best||l-v>best.w))best={u:v,w:l-v};v=Math.max(v,h)});if(best)break}const ex=best&&!u.at&&u.k===1&&e.textContent===nm&&!P.some(p=>p.tick)?(()=>{const o=[];let v=a;[...B,[b,b]].forEach(([l,h])=>{const m=(v+l)/2;if(l-v>=w+18&&v!==best.u&&u.S.some(([s,t])=>m-w/2-6>=s&&m+w/2+6<=t))o.push({e:c.size(el('p','sm',nm)).e,m});v=Math.max(v,h)});return o})():[];
+    /* 時刻付きが線の途中に入らないときは、時刻付きで下に置く。下にも置けなければ、時刻なしで線の途中に書く */const mid=best&&best.u+best.w/2;if(best&&(!u.at||e.textContent!==nm))return{...u,e,w,m:mid,ex};if(u.k===2&&!u.at||P.some(p=>p.o.kind==='始'&&X[p.i]===a)){e.remove();return u}let alt=null;if(u.at){if(mid)alt={e,w,m:mid};else e.remove();e=el('p','sm',u.at.trim());e.append(el('br'),nm);w=c.size(e).w}return{...u,low:{e,w,h:e.offsetHeight,a,b,nm,alt}}})}
+function road1(c,D,O){
+  const R=rowsOf(D,O.lanes?99:c.max),{N,T,col}=columns(D,R),n=N.length,z=c.tight,LW=z?122:150,NW=z?180:200,NX=c.W-NW,PW=O.w||[128,104,80][z],dz=dense(D),BR=breaks(D,T);
+  const L=R.map(r=>{const P=[];r.items.forEach((o,k)=>{if(o.kind==='他')return;if(((o.kind==='渡す'||o.kind==='戻す'||(o.kind==='止'&&!o.tail))&&(D.said.length>30||o.near||r.fold||r.items.some(q=>q!==o&&q.n===o.n&&q.id[0]!=='T')||r.says.some(q=>q.n===o.n)))||(o.kind==='始'&&r.fold)){P.push({o,hid:1});return}if(o.kind==='変更'&&r.from){P.push({o,hid:1,child:1});return}
+      const p={o,tm:z&&r.fold||z>1&&o.name&&o.kind!=='問題'||o.tail&&[...r.items,...(dz?[]:r.says),r.start].some(q=>q!==o&&q.id!==o.id&&hm(q.t)===hm(o.t))?null:c.size(el('p','sm',hm(o.t)))};if(o.name){const e=el('p',o.kind==='問題'?'':'b',o.name);if(z>1&&o.kind!=='問題')e.prepend(el('small','',hm(o.t)));if(r.end&&!r.fold&&r.end.id===o.id)e.append(nb(el('small'),'この選択で',r.end.kind));if(o.kind==='問題')e.append(nb(el('small'),by(o.who)+'が','報告'));p.lab=c.size(e,PW)}else if(o.kind==='変更'&&!r.fold)p.lab=c.size(el('p','b','方針を変更'),PW);
+      if(o.kind==='依頼'&&o.id[0]==='H'&&!r.fold)p.lab=c.size(el('p','sm','人間が依頼'),PW);if(o.kind==='止'&&o.tail&&z<2){const e=nb(el('p','sm'),by(o.who)+'が',o.done?'返答':'停止');e.style.whiteSpace='normal';p.lab=c.size(e,PW)}if(o.kind==='始'){const e=nb(el('p','sm'),'このセッションが','別のペインに','渡した');e.style.whiteSpace='normal';p.lab=c.size(e,PW)}if(o.no.length){const e=el('p','sm');e.append(hm(o.t)+' 不採用: '+o.no[0]);if(o.no[1])e.append(el('br'),'不採用: '+o.no[1]);if(z)e.style.whiteSpace='normal';p.no=c.size(e,z?[0,150,140][z]:0)}P.push(p)});
+    plain(r).forEach(o=>P.push({o,tick:dz,tm:dz?null:c.size(el('p','sm',hm(o.t)))}));
+    if(r.end&&!r.fold&&!r.items.some(o=>o.name&&o.id===r.end.id)){const ch=r.end.kind==='変更'&&R.some(q=>q.from===r),e=el('p',ch?'b':'',ch?'方針を変更':r.end.kind);if(z===2&&ch)e.textContent='変更';if(!ch)e.append(nb(el('small'),...({人間:['人間が','指示'],GitHub:r.end.by?[r.end.by+'で','マージ']:['PRのマージ']}[r.end.who]||[by(r.end.who)+'が','報告'])));P.push({o:{...r.end,kind:ch?'変更':'終'},turn:ch,tm:c.size(el('p','sm',hm(r.end.t))),lab:c.size(e,PW)})}
+    P.sort((a,b)=>a.o.n-b.o.n);P.forEach(p=>p.i=col.get(p.o.n));const nm=el('p','b',r.name);if(r.fold)nm.append(el('small','',count(r)));nm.style.textAlign='right';nm.style.maxWidth=LW-22+'px';return{r,P,name:c.size(nm)}});
+  const U=Array(n).fill(null),base=[],tight=[],LN=[],kids=new Set(R.map(r=>r.from));L.forEach(l=>{const a=O.lanes&&!l.r.from&&!kids.has(l.r)&&LN.filter(a=>a.length<O.lanes).sort((a,b)=>a.length-b.length).find(a=>{const q=a.at(-1).r;return q.end&&!kids.has(q)&&q.end.n<l.r.start.n});if(a){base.push([col.get(a.at(-1).r.end.n),l.P[0].i,l.name.w+66]);a.push(l)}else LN.push([l])});if(O.lanes&&LN.length>c.max+(c.max>6))return null;
+  for(let i=1;i<n;i++)base.push([i-1,i,BR.some(b=>b.i===i)?(BR.find(b=>b.i===i).d?(z?38:44):84):dz?2:12]);if(BR[0]?.d)base.push([0,BR[0].i,64]);BR.forEach((b,k)=>{if(k&&b.d&&BR[k-1].d&&BR[k-1].i===b.i-1)base.push([b.i-2,b.i,92])});
+  L.forEach(({r,P})=>{let q=null,t=null,u=null;const g1=[],g2=[];tight.push(g1,g2);P.forEach(p=>{if(!dz&&!p.hid){const v=P.filter(v=>v.i<p.i&&!v.hid).at(-1);if(v)base.push([v.i,p.i,20])}const lim=v=>U[p.i]=Math.min(U[p.i]??1e9,v);if(r.now?.alive&&p.o.kind==='渡す'&&p===P.filter(q=>!q.tick).at(-1))lim(NX-126);if(p.lab)lim(NX-p.lab.w-(p.turn?14:0));if(p.no)lim(NX-52-p.no.w);
+    if(z&&!dz){/* 時刻を線の下に書く印は、線の上の隣の時刻と並べて読まれないように離す */const b=v=>!v.tm&&!v.hid&&(v.o.name||v.o.kind==='変更'),v=P.filter(v=>v.i<p.i&&!v.hid).at(-1);if(v&&!p.hid&&b(v)!==b(p))g1.push([v.i,p.i,25])}if(p.tm){if(t&&t.i<p.i)base.push([t.i,p.i,t.tm.w+8]);t=p}else if(p.no)t={i:p.i,tm:{w:40}};else if(p.child)t={i:p.i,tm:{w:26}};if(p.lab){if(q&&q.i<p.i){(p.turn?base:g1).push([q.i,p.i,q.lab.w+(p.turn?4:8)]);base.push([q.i,p.i,26])}if(p.turn)P.filter(v=>v.lab&&v.i<p.i).forEach(v=>base.push([v.i,p.i,v.lab.w]));q=p}
+    if(p.no){if(u)g2.push([u.i,p.i,u.no.w+34]);u=p}})});
+  const X=roomy(n,base,space(R,col,n,!dz),LW,NX-40,U,undefined,tight);if(!X)return null;
+  let y=36;for(const a of LN){const l={P:a.flatMap(l=>l.P),r:a.at(-1).r,name:{h:Math.max(...a.map(l=>l.name.h))}};const lab=l.P.filter(p=>p.lab).map(p=>(p.f={x:X[p.i],a:X[p.i]+(p.turn?12:-10),b:X[p.i]+(p.turn?12:-10)+p.lab.w,h:p.lab.h},p.f)),no=l.P.filter(p=>p.no).map(p=>(p.g={x:X[p.i]+22,a:X[p.i]+18,b:X[p.i]+42+p.no.w,h:p.no.h},p.g)),RUN=a.flatMap(l=>l.runs=spans(c,D,l.r,l.P,X,col,NX)),u=no.length?tiers(no,5,4):0;let d=lab.length?tiers(lab,5):0;if(d==null||u==null||lab.some(f=>f.k>O.deep))return null;
+    /* 短い二重線の名前は、選択の名前を3段目へ押し下げない位置を探して、下に置く */const HU=l.P.filter(p=>!p.hid&&p.o.id[0]==='H').map(p=>X[p.i]),F=[...lab],CH=R.filter(r=>r.from).map(r=>X[col.get(r.start.n)]);RUN.filter(q=>q.low).forEach(q=>{const{e,a,b,nm,alt}=q.low,cut=[a,...HU.filter(x=>x>a&&x<b).sort((p,q)=>p-q),b],mids=cut.slice(1).map((x,i)=>[(x+cut[i])/2,x-cut[i]]).sort((p,q)=>q[1]-p[1]).map(p=>p[0]);for(const t of alt?[0]:[0,1]){if(t)e.textContent=nm;const w=e.offsetWidth,h=e.offsetHeight;for(const far of[1,0])for(const x of[...mids,(a+b)/2,b-3,a+3,...[.6,.7,.8,.9,.4,.3,.2,.1].map(k=>a+(b-a)*k)])for(const s of[.5,.6,.4,.75,.25,.88,.12]){const f={x,a:x-w*s,b:x+w*(1-s),h},v=tiers([...F,f],5);if(far&&HU.some(p=>p>f.a&&p<f.b))continue;if(v!=null&&f.b<NX-30&&!CH.some(x=>x>f.a-12&&x<f.b+12)&&!F.some(g=>g.k>Math.max(1,O.deep))){F.push(f);d=v;q.f=f;q.e=e;alt?.e.remove();return}}}e.remove();if(alt)Object.assign(q,alt)});if(F.length)d=tiers(F,5);
+    l.nl=l.r.now&&c.size(nowLabel(l.r,z),NW);const nh=l.nl?l.nl.h/2+4:0;y+=Math.max(u?u+34:l.P.some(p=>p.tm)?34:18,l.name.h/2,nh);a.forEach(q=>{q.y=y;q.nl=l.nl});y+=z>1?Math.max(d?d+14:12,l.name.h/2,nh)+4:Math.max(d?d+16:14,l.name.h/2,nh)+10}
+  const yOf=r=>L.find(l=>l.r===r).y;
+  /* 上端の軸 */
+  c.line(thin(`M${X[0]} 26H${NX}`,'soft',1));c.put(el('p','sm',day(T[0])),X[0]-16,0,N[0]);c.put(el('p','sm','今 '+(day(D.now)!==day(T.at(-1))?day(D.now)+' ':'')+hm(D.now)),NX,0);
+  BR.forEach(b=>{const m=(X[b.i-1]+X[b.i])/2,e=c.size(el('p','sm',b.x));c.put(e.e,Math.max(m-e.w/2,X[0]+28),0,N[b.i]);c.line(b.d?thin(`M${m} 20v12`,'sub'):thin(`M${m-8} 26h16`,'bg',4)+thin(`M${m-10} 32l6 -12M${m+4} 32l6 -12`,'sub'),N[b.i])});
+  L.forEach(({r,P,name,y,runs:RUN})=>{const first=P[0],x1=X[first.i];c.put(name.e,x1-22-name.w,y-name.h/2,first.o.n);
+    if(r.from){const y0=yOf(r.from);c.line(bar(`M${x1} ${y0}V${y-16}Q${x1} ${y} ${x1+16} ${y}`),first.o.n)}
+    if(!r.fold)RUN.forEach(({S,k,m,w,e,f,ex})=>{const pen=(a,b,n)=>c.line(k===2?thin(`M${a} ${y}H${b}`):seg(`M${a} ${y}H${b}`,k===1),n);S.forEach(([s,t,n])=>{const q=[{e,m},...(ex||[])].find(q=>q.m&&q.m-w/2-6>=s&&q.m+w/2+6<=t);if(q){pen(s,q.m-w/2-6,n);pen(q.m+w/2+6,t,n);c.put(q.e,q.m-w/2,y-10,n)}else pen(s,t,n)});if(f){c.put(e,f.a,y+16+f.y,S[0][2]);if(f.k)c.line(thin(`M${f.x} ${y+8}V${y+18+f.y}`),S[0][2])}});
+    if(r.fold){const x=X[col.get(r.end.n)],l=X[P.filter(p=>!p.tick).at(-1)?.i??first.i];c.line(dots(`M${Math.min(x1,l)} ${y}H${x}`),first.o.n);c.mark(dot(x,y),r.end.n)}
+    P.forEach(p=>{const o=p.o,x=X[p.i];if(p.lab){c.put(p.lab.e,p.f.a,y+16+p.f.y,o.n);if(p.f.k)c.line(thin(`M${x} ${y}V${y+18+p.f.y}`),o.n)}if(p.tm)c.put(p.tm.e,x-p.tm.w/2,y-34,o.n);
+      if(p.no){const b=y-34-p.g.y,m=b-p.no.h/2;c.line(thin(`M${x+8} ${y-6}L${x+22} ${y-12}M${x+22} ${y-8}V${m+8}Q${x+22} ${m} ${x+30} ${m}h6m0 -6v12`),o.n);c.put(p.no.e,x+42,b-p.no.h,o.n)}
+      if(p.hid)return;if('始止渡す戻す'.includes(o.kind))c.mark(thin(`M${x} ${y-10}v20`,'line',4),o.n);else if(o.kind==='問題')c.mark(cross(x,y),o.n);else if(o.kind==='終')c.mark(dot(x,y),o.n);else c.say(o,x,y,1,p.tick)});
+    if(r.now){const e=L.find(l=>l.r===r).nl;c.put(e.e,NX,y-e.h/2,1e9);c.mark(head(NX-20,y,r.now.ask),1e9)}});
+  return y}
+
+/* 凡例 */
+const kw=[['このセッションの AI が担当',40,seg('M0 16H40')],['別のペインの AI が担当',40,seg('M0 16H40',1)]],has=(D,f)=>D.rows.some(r=>r.items.some(f));
+/* 方針の変更も、取り消した選択も無い図では、題の下に「なし」と書く。書かないと、ただの選択を方針の変更と読まれた */
+const key=D=>[['人間の選択',32,ring(16,16,10,6)],...(has(D,o=>o.void)?[['人間があとで変えた選択',32,ring(16,16,10,6,'var(--line)')]]:[]),dense(D)?['人間のほかの発言',20,'<path d="M4 10v12M10 10v12M16 10v12" stroke="var(--ink)" stroke-width="1.5"/>']:['人間のほかの発言',20,ring(10,16,5,3)],...(has(D,o=>o.kind==='変更')?[['方針の変更(下の行へ続く)',36,bar('M4 4V12Q4 20 12 20H36')]]:[]),...(has(D,o=>o.kind==='渡す')?kw:kw.slice(0,1)),...(has(D,o=>o.kind==='止')?[['返答のあと止まっている時間',40,thin('M0 16H40')]]:[]),...(has(D,o=>o.kind==='問題')?[['見つかった問題',24,cross(12,16)]]:[])].map(([t,w,h])=>`<li>${w?`<svg width="${w}" height="32" aria-hidden="true">${h}</svg>`:''}${t}</li>`).join('');
+let si=0,at=1e9;const cur=()=>ALL[si];
+/* ← → で止まる発言: 選択、目的の変更、作業の始まり */
+const stops=D=>{const s=new Set(D.rows.flatMap(r=>r.items.filter(o=>o.id[0]==='H').map(o=>o.id)));return D.said.map((q,i)=>s.has(q.id)?i:-1).filter(i=>i>=0)};
+const tab=(t,on,f)=>{const b=el('button','',t);b.setAttribute('aria-pressed',on);b.onclick=f;return b};
+function draw(){const D=cur(),N=D.said.length;at=Math.max(0,Math.min(at,N));$('title').textContent=D.title;const W=D.rows.reduce((n,r)=>n+(r.now?(r.now.ask?1:0)+(r.now.wait?.length||0):0),0),M=[W>1&&`人間の回答待ち ${W}項目`,!has(D,o=>o.kind==='変更'||o.void)&&'方針の変更はなし',D.also?.length&&'ほかに決めたこと: '+D.also.map(a=>`${multi(D)?day(a.t)+' ':''}${hm(a.t)} ${a.name}`).join('、'),D.rest&&`図に無い回答 ${D.rest}件`].filter(Boolean);$('sub').hidden=!M.length;$('sub').replaceChildren(...M.map(x=>el('span','',x)));
+  $('ses').hidden=ALL.length<2;$('ses').replaceChildren(...(ALL.length>1?ALL.map((d,i)=>tab(`${day(d.now)} ${hm(d.now)}`,i===si,()=>{si=i;at=1e9;draw()})):[]));
+  $('key').innerHTML=key(D);const s=D.said[at];$('said').className=s?'':'off';$('said').replaceChildren(...(s?[el('time','',(multi(D)?day(s.t)+' ':'')+hm(s.t)),s.text]:['← → で選択と依頼をたどる。Shift を付けると全部の発言をたどる']));
+  const g=$('g');stage(g,g.clientWidth,g.clientHeight,D,at,road)}
+const near16=e=>{let b=null,m=18;const g=$('g').firstElementChild?.getBoundingClientRect();if(!g)return null;document.querySelectorAll('#g [data-h]').forEach(q=>{const d=Math.hypot(e.clientX-g.left-q.dataset.x,e.clientY-g.top-q.dataset.y);if(d<m){m=d;b=+q.dataset.h}});return b};
+$('g').addEventListener('click',e=>{const h=near16(e);if(h!=null){at=at===h?1e9:h;draw()}});$('g').addEventListener('mousemove',e=>{$('g').style.cursor=near16(e)!=null?'pointer':''});
+addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const N=cur().said.length,L=e.shiftKey?cur().said.map((_,i)=>i):stops(cur());
+  if(e.key==='ArrowLeft')at=L.filter(i=>i<at).at(-1)??at;else if(e.key==='ArrowRight')at=L.find(i=>i>at)??N;else if(e.key==='Escape')at=N;else return;draw();e.preventDefault()});
+const read=()=>{const m=location.hash.match(/^#s(\d+)(?:h(\d+))?$/);if(m){si=Math.min(ALL.length,+m[1])-1;at=m[2]?+m[2]-1:1e9}draw()};
+addEventListener('resize',draw);addEventListener('hashchange',read);window.show=s=>{si=s-1;at=1e9;draw()};read();
+}
+</script>
+</body>
+</html>

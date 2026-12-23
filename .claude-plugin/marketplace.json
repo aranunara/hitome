@@ -1,0 +1,14 @@
+{
+  "name": "hitome",
+  "description": "Claude Code のセッションの始まりから今までの経緯を、図1枚にしてブラウザで開くスキル",
+  "owner": {
+    "name": "aranunara"
+  },
+  "plugins": [
+    {
+      "name": "hitome",
+      "source": "./plugin",
+      "description": "Claude Code のセッションの始まりから今までの経緯を、図1枚にしてブラウザで開くスキル"
+    }
+  ]
+}

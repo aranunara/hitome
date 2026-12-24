@@ -1,7 +1,7 @@
 """検査に合格したデータだけを page.html に埋め込む。引数: 出力フォルダ、data.json と events.json の組(複数可)。
 時刻、主体、人間の発言の原文は events.json から入れる。AI の返答の本文は入れない。"""
 import datetime,json,os,re,sys
-from check import assign,check,handed,related
+from check import assign,check,handed,number,related,soft,unseen
 DRAW=os.environ.get('DRAW_ONLY') # 描画の検査だけのときは、書式に合わない古いデータも描く
 D=os.path.dirname(os.path.abspath(__file__))
 def pr(e):
@@ -43,12 +43,19 @@ def lane(EV,HD,row,mine,stop,dense,start):
         if w!=now: out.append((a,{0:'止',1:'戻す',2:'渡す'}[w],'別のペイン' if prev and prev[2]==2 else 'AI ',not prev or prev[3] is None or done.get(prev[3],True),tail and w==0))
         now=w; prev=(a,b,w,p) if w else prev
     return out
+def links(o,EV):
+    """番号ごとの、画面に出す文字、リンク先、説明(題と今の状態)"""
+    L=[]
+    for k in o.get('番号') or []:
+        k=number(k,EV) or k; g=(EV.get('refs') or {}).get(k)
+        if g: L.append(dict(k=g['kind'],n=k.split('/')[-1] if '/' in k else '#'+k,u=g['url'],s=' / '.join(filter(None,[g.get('title'),g.get('state')]))))
+    return L
 def model(d,EV):
-    bad=check(d,EV)
+    bad=[x for x in check(d,EV) if not soft(x)]
     if bad: print('\n'.join(bad)); (DRAW or sys.exit(1))
     E={e['id']:e for e in EV['events']}; order={e['id']:n for n,e in enumerate(EV['events'])}; A,_,_=assign(d,EV); HD=handed(d,EV); cut=lambda s:s if len(s)<=120 else s[:120]+'…'; who=lambda i:{'このセッション':'AI '}.get(E[i]['who'],E[i]['who']); R=[]
     for n,r in enumerate(d['行']):
-        items=[dict(id=o['id'],n=order[o['id']],t=E[o['id']]['t'],kind=o['種類'],who=who(o['id']),name=o.get('名前',''),no=[x['名前'] for x in o.get('選ばなかった案',[])],void=(o.get('覆した発言') or {}).get('id')) for o in r['出来事']]
+        items=[dict(id=o['id'],n=order[o['id']],t=E[o['id']]['t'],kind=o['種類'],who=who(o['id']),name=o.get('名前',''),ref=links(o,EV),no=[x['名前'] for x in o.get('選ばなかった案',[])],void=(o.get('覆した発言') or {}).get('id')) for o in r['出来事']]
         mine=[h for h in A if A[h]==n or h in related(r)]; given=[i for i in HD if HD[i]==n]; given.sort(key=order.get); first=min(mine+given+[o['id'] for o in items],key=order.get); add=lambda i,k:dict(id=i,n=order[i],t=E[i]['t'],kind=k,who=who(i),name='',no=[],void=None)
         if first not in {o['id'] for o in items}: items.insert(0,add(first,'始' if first in given else '依頼'))
         z=r.get('終わり'); a=r.get('今'); seen={T(o['t']) for o in items}|{T(E[h]['t']) for h in mine}
@@ -59,11 +66,11 @@ def model(d,EV):
             at=max([at]+[o['n']+.001 for o in items if o['id'][0]=='T'])
             items.append(dict(id=f'T{at}',n=at,t=t.isoformat(timespec='seconds'),kind=k,who=w,name='',no=[],void=None,near=any(0<=(t-x).total_seconds()<120 for x in seen),done=ok,tail=tail)); seen.add(t)
         items.sort(key=lambda o:o['n'])
-        R.append(dict(name=r['名前'],items=items,end=dict(id=z['id'],n=order[z['id']],t=E[z['id']]['t'],kind=z['種類'],who=E[z['id']]['who'],by=E[z['id']].get('by')) if z else None,
-            now=dict(who=E[a['id']]['who'],name=a['名前'],ask='待ち' in a,go=bool(a.get('再開')),wait=[x['名前'] for x in a.get('ほかの待ち',[])],pr=pr(E[a['id']]),alive=E[a['id']].get('alive',False),last=E[a['id']].get('last')) if a else None))
+        R.append(dict(name=r['名前'],items=items,end=dict(id=z['id'],n=order[z['id']],t=E[z['id']]['t'],kind=z['種類'],who=E[z['id']]['who'],by=E[z['id']].get('by'),ref=links(z,EV)) if z else None,
+            now=dict(who=E[a['id']]['who'],name=a['名前'],ask='待ち' in a,go=bool(a.get('再開')),ref=links(a,EV),wait=[dict(name=x['名前'],ref=links(x,EV)) for x in a.get('ほかの待ち',[])],pr=pr(E[a['id']]),alive=E[a['id']].get('alive',False),last=E[a['id']].get('last')) if a else None))
     said=[dict(id=e['id'],n=order[e['id']],t=e['t'],text=cut((e.get('said') or e['text']).replace(os.path.expanduser('~'),'~')),row=A[e['id']]) for e in EV['events'] if e['id'][0]=='H']
-    K=d.get('尋ねた項目') or {}
-    return dict(title=d['題'],also=[dict(id=x['id'],t=E[x['id']]['t'],name=x['名前']) for x in d.get('ほかに決めたこと') or []],rest=sum('答え' in v and not v.get('図') and v['答え'][0]=='H' for v in K.values()),rows=R,now=EV['checked'],said=said,chapters=[dict(id=x['始まり'],n=order[x['始まり']],t=E[x['始まり']]['t'],row=[r['名前'] for r in d['行']].index(x['主な行']),aim=x['目的'],pick=x.get('決め手'),got=(x.get('結果') or {}).get('名前')) for x in d['章']])
+    word=d['題']+' '.join(q['text'] for q in said); near={k:links({'番号':[k]},EV)[0] for k in EV.get('refs') or {} if k.isdigit() and '#'+k in word}
+    return dict(title=d['題'],links=near,also=[dict(id=x['id'],t=E[x['id']]['t'],name=x['名前'],ref=links(x,EV)) for x in d.get('ほかに決めたこと') or []],rest=len(unseen(d,EV)),rows=R,now=EV['checked'],said=said)
 def page(models,out):
     js=json.dumps(models,ensure_ascii=False).replace('<','\\u003c'); os.makedirs(out,exist_ok=True); open(out+'/index.html','w').write(open(D+'/page.html').read().replace('/*DATA*/',js))
 if __name__=='__main__':

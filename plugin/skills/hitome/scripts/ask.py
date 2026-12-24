@@ -2,6 +2,8 @@
 import re
 HEAD=re.compile(r'^\s*(?:#{1,6}\s*|\*\*)[^\n]{0,24}?(?:してほしい|して欲しい|決めて|確認させて|判断して|選んで|お願い|見てほしい|答えて|頼みたい|ご判断|確認したい|教えて|Your call|[Dd]ecision|[Nn]eed from you)[^\n]{0,40}$',re.M)
 END=re.compile(r'(?:ですか|ますか|でしょうか|ませんか|教えてください|決めてください|選んでください|お願いします|指示をください)[?？。]?\s*$')
+# 1つの項目の説明に付く小見出し。「- **推奨**: …」「- **理由**: …」が並ぶときは、項目が並んでいるのではなく、1つの項目の説明である
+PART=re.compile(r'^\*\*[^*\n(（]{0,14}(?:推奨|理由|問題|内容|背景|現状|手順|制約|歯止め|影響|根拠|話か|なるか|止まる作業|頼むのか|なること)[^*\n]{0,6}\*\*')
 plain=lambda s:re.sub(r'\s+',' ',re.sub(r'\[([^\]]*)\]\([^)]*\)',r'\1',re.sub(r'[*`]','',s))).strip()
 def grams(s): s=re.sub(r'[\s、。,.()()「」:：・#]','',plain(s)).lower(); return {s[i:i+2] for i in range(len(s)-1)}
 def like(a,b):
@@ -12,7 +14,9 @@ def asks(t):
     for m in HEAD.finditer(t):
         b=t[m.end():]; z=re.search(r'^\s{0,1}#{1,4}\s|^\s*---+\s*$|^\*\*[^*\n]{1,40}\*\*[^\n]{0,3}$',b,re.M); b=b[:z.start()] if z else b
         P=re.split(r'^ {0,1}\d+[.)]\s+',b,flags=re.M)
-        if len(P)<2: P=re.split(r'^[-*]\s+(?=\*\*)',b,flags=re.M)
+        if len(P)<2:
+            P=re.split(r'^[-*]\s+(?=\*\*)',b,flags=re.M)
+            if len(P)>2 and sum(bool(PART.match(x)) for x in P[1:])*2>=len(P)-1: P=['',plain(m[0]).lstrip('# ')+': '+b.strip().lstrip('-* ')]
         if len(P)>2 or len(P)==2 and P[0].strip()=='' : I=P[1:]
         else: I=[] if not b.strip() or re.match(r'\s*[-*]?\s*(?:なし|ありません|特にありません|None)',b) else [b.strip()]
         for x in I:

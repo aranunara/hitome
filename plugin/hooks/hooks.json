@@ -1,0 +1,19 @@
+{
+  "description": "/hitome:hitome を、モデルに渡す前に受け取って図を作る",
+  "hooks": {
+    "UserPromptExpansion": [
+      {
+        "matcher": "hitome:hitome",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/skills/hitome/scripts/hitome.py",
+            "args": ["--hook"],
+            "timeout": 600,
+            "statusMessage": "経緯の図を作っています"
+          }
+        ]
+      }
+    ]
+  }
+}

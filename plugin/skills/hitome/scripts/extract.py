@@ -3,7 +3,7 @@
 時刻と主体はここで決まり、画面までそのまま渡る。AI には書かせない。"""
 import argparse,datetime,glob,json,os,re,shutil,subprocess,sys
 from ask import collect
-HC=shutil.which('herdr-core') or os.path.expanduser('~/.local/bin/herdr-core'); ROOT=os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'),'projects')); OUT=os.path.expanduser('~/.cache/hitome'); HEADS=OUT+'/heads.json'
+HC=shutil.which('herdr-core') or os.path.expanduser('~/.local/bin/herdr-core'); ROOT=os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'),'projects')); OUT=os.path.expanduser('~/.cache/hitome'); HEADS=OUT+'/heads.json'; NONE=OUT+'/no-heads.json'
 at=lambda s:datetime.datetime.fromisoformat(s.replace('Z','+00:00')).astimezone()
 when=lambda t:f'{t.month}/{t.day} {t:%H:%M}'
 def run(*c):
@@ -44,18 +44,37 @@ def own(R):
             if idle and '/.cache/hitome/' in txt(d['message'].get('content')): continue
         out.append(r)
     return out
-def heads():
-    """全セッションの、最初の発言の時刻、作業フォルダ、本文。1度読んだ記録の先頭は変わらないので、控えておく"""
-    try: H=json.load(open(HEADS))
-    except (OSError,ValueError): H={}
-    new=False
-    for f in glob.glob(ROOT+'/*/*.jsonl'):
-        if f in H: continue
-        for n,(t,d) in enumerate(rows(f)):
-            s=said(d)
-            if s: H[f]=[t.isoformat(),d.get('cwd') or '',s.strip()[:600]]; new=True; break
-            if n>200: break
-    if new: tmp=HEADS+str(os.getpid()); json.dump(H,open(tmp,'w'),ensure_ascii=False); os.replace(tmp,HEADS)
+def first(f):
+    """記録の最初の人間の発言。無ければ、それまでに読んだ行の数を返す"""
+    n=0
+    for l in open(f,encoding='utf-8',errors='replace'):
+        if '"timestamp"' in l: n+=1
+        if n>400: break
+        if '"human"' not in l: continue # said() が発言と見る記録は、必ずこの語を含む
+        try: d=json.loads(l)
+        except ValueError: continue
+        if not d.get('timestamp') or d.get('isSidechain') or d.get('isMeta') or d.get('isCompactSummary'): continue
+        s=said(d)
+        if s: return [at(d['timestamp']).isoformat(),d.get('cwd') or '',s.strip()[:600]]
+    return n
+def cached(p):
+    try: return json.load(open(p))
+    except (OSError,ValueError): return {}
+def heads(since):
+    """since より後に書かれた記録の、最初の発言の時刻、作業フォルダ、本文。1度読んだ先頭は変わらないので控えておく。
+    発言の無い記録(claude -p など)も、毎回読み直さないように NONE へ控える。値は、これ以上読まなくてよければ -1、途中までなら、そのときの大きさ"""
+    H=cached(HEADS); N=cached(NONE); h,n=len(H),dict(N)
+    for d in os.scandir(ROOT):
+        if not d.is_dir(): continue
+        for e in os.scandir(d.path):
+            if not e.name.endswith('.jsonl') or e.path in H or N.get(e.path)==-1: continue
+            z=e.stat()
+            if z.st_mtime<since or N.get(e.path)==z.st_size: continue
+            r=first(e.path)
+            if isinstance(r,list): H[e.path]=r; N.pop(e.path,None)
+            else: N[e.path]=-1 if r>400 else z.st_size
+    for p,x,old in((HEADS,H,len(H)==h),(NONE,N,N==n)):
+        if not old: tmp=p+str(os.getpid()); json.dump(x,open(tmp,'w'),ensure_ascii=False); os.replace(tmp,p)
     return H
 SEND=re.compile(r'(?:herdr-core|\bhc)\s+(run|send)\s+(?!--help|-h\b)|herdr-app\s+do\s+(tab\.new|pane\.split)\s+(?!--help)')
 def sent(c):
@@ -76,14 +95,45 @@ def title(c):
     N=[x for x in N if '$' not in x and not x.startswith('-')]; return N[-1] if N else ''
 CLAUDE=re.compile(r'''(?<!\.)claude(?=["'\s,;)\\]|$)|tab\.new\s+"?\$''') # .claude/worktrees のようなパスは除く
 flat=lambda s:re.sub(r'[\s\\"]+','',s)
-def draft(k,t,g):
+REF=re.compile(r'github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d{1,6})|(?<![\w/.-])([\w.-]+/[\w.-]+)(?:#|\s?の\s?(?:PR|Issue)\s?#)(\d{1,6})\b|(?:\bPR|\b[Ii]ssues?|プルリクエスト)\s*#?(\d{1,6})\b|(?<![\w&/#])#(\d{1,6})\b')
+def refs(s,repo,base):
+    """本文に出てくる PR と Issue。base のリポジトリのものは「680」、ほかは「owner/repo#12」と書く"""
+    out=[]
+    for m in REF.finditer(s):
+        r,n=(m[1],m[2]) if m[2] else (m[3],m[4]) if m[4] else (repo,m[5] or m[6])
+        if m[4] and 'の' in m[0] and r.split('/')[0]!=(base or '').split('/')[0]: r=repo # 「docs/sdd の PR #12」の前半は、リポジトリではなくパス
+        out.append(str(int(n)) if not r or r==base else f'{r}#{int(n)}')
+    return list(dict.fromkeys(out))
+def origin(cwd,seen={}):
+    """作業フォルダの GitHub リポジトリ(owner/repo)。分からなければ None。渡した先の数だけ git を起動すると遅いので、設定ファイルを直接読む"""
+    if cwd in seen: return seen[cwd]
+    seen[cwd]=None; d=cwd
+    while d and not os.path.exists(d+'/.git') and d!='/': d=os.path.dirname(d)
+    try:
+        g=d+'/.git'
+        if os.path.isfile(g): g=os.path.join(d,open(g).read().split('gitdir:',1)[1].strip()) # 追加の作業ツリー
+        if os.path.exists(g+'/commondir'): g=os.path.join(g,open(g+'/commondir').read().strip())
+        m=re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*\S*?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?\s',open(g+'/config').read()+'\n'); seen[cwd]=m and m[1]
+    except (OSError,IndexError): pass
+    return seen[cwd]
+Q1='{__typename ...on PullRequest{number title state isDraft mergedAt closedAt createdAt mergedBy{__typename login}} ...on Issue{number title state closedAt createdAt}}'
+def github(K,base):
+    """番号の今の情報を、1回の問い合わせでまとめて取る。無い番号は返らない。gh が使えなければ空"""
+    R={}
+    for k in K: r,_,n=k.rpartition('#'); r=r or base; (R.setdefault(r,[]).append((k,n)) if r else 0)
+    if not R: return {},None
+    L=[(r,k,n) for r in R for k,n in R[r]]; body=' '.join(f'r{i}:repository(owner:{json.dumps(r.split("/")[0])},name:{json.dumps(r.split("/")[1])}){{'+' '.join(f'n{n}:issueOrPullRequest(number:{n}){Q1}' for _,n in R[r])+'}' for i,r in enumerate(R))
+    try: g=(json.loads(run('gh','api','graphql','-f','query={viewer{login} '+body+'}').stdout or '{}').get('data') or {}) # 無い番号があると終了コードは 1 になるが、残りの番号の結果は出る
+    except ValueError: g={}
+    I={r:i for i,r in enumerate(R)}; return {k:v for r,k,n in L if (v:=((g.get(f'r{I[r]}') or {}).get(f'n{n}')))},(g.get('viewer') or {}).get('login')
+def draft(r,k,t,g):
     """時刻 t のときに PR が Draft だったか。切り替えの記録から戻す"""
-    r=run('gh','api',f'repos/{{owner}}/{{repo}}/issues/{k}/timeline','--paginate','--jq','.[]|select(.event=="ready_for_review" or .event=="convert_to_draft")|[.event,.created_at]|@tsv')
+    r=run('gh','api',f'repos/{r}/issues/{k}/timeline','--paginate','--jq','.[]|select(.event=="ready_for_review" or .event=="convert_to_draft")|[.event,.created_at]|@tsv')
     L=[(at(b),a) for a,b in(l.split('\t') for l in r.stdout.splitlines())]; L.sort(); old=[a for z,a in L if z<=t]
     return old[-1]=='convert_to_draft' if old else L[0][1]=='ready_for_review' if L else g['isDraft']
 def account(m,me):
     """マージしたアカウント。GitHub の記録では、本人の操作と、本人の認証情報を使った AI の操作を区別できないので、アカウントとして書く"""
-    return None if not m or not me else 'bot' if m.get('is_bot') else '自分のアカウント' if m.get('login')==me else 'ほかの人のアカウント'
+    return None if not m or not me else 'bot' if m.get('__typename')=='Bot' else '自分のアカウント' if m.get('login')==me else 'ほかの人のアカウント'
 def extract(sid,until=None,offline=False,asof=False):
     F=glob.glob(f'{ROOT}/*/{sid}*.jsonl')
     if len(F)!=1: sys.exit(f'セッション {sid} の記録が {ROOT} に{"複数ある" if F else "無い"}')
@@ -92,6 +142,7 @@ def extract(sid,until=None,offline=False,asof=False):
     def add(t,who,kind,text,**k): E.append(dict(t=t,who=who,kind=kind,text=text,**k))
     R=own(sorted(((t,i,d) for i,(t,d) in enumerate(rows(F[0]))),key=lambda x:x[:2])); recent={}; last_kind=''
     if asof: R=[x for x in R if x[0]<=until]
+    cwd=next((d['cwd'] for _,_,d in reversed(R) if d.get('cwd') and os.path.isdir(d['cwd'])),'')
     for t,_,d in R: # 今の状態は、asof でなければ、until に関係なく、記録の本当の最後から決める
         if said(d) is not None: last_kind='発言'; end=t
         elif d.get('type')=='assistant': last_kind='返答' if d['message'].get('stop_reason')=='end_turn' else '作業'; end=t
@@ -128,7 +179,7 @@ def extract(sid,until=None,offline=False,asof=False):
                 if g: add(t,'このセッション','渡す',mask(c),use=x['id'],verb=g[1] or g[2])
                 for w in re.findall(r'(?:^|[;&|\n])\s*(gh pr (?:create|ready|merge)[^\n|;&]*)',HERE.sub('',c)): add(t,'このセッション','操作',w.strip()[:120])
     if not E: return None
-    H={f:(at(t),cwd,s) for f,(t,cwd,s) in (heads().items() if any(e['kind']=='渡す' for e in E) else [])}; panes=[]; keep=[]
+    H={f:(at(t),w,s) for f,(t,w,s) in (heads(min(e['t'] for e in E if e['kind']=='渡す').timestamp()).items() if any(e['kind']=='渡す' for e in E) else [])}; panes=[]; keep=[]
     for e in E:
         if e['kind']!='渡す': keep.append(e); continue
         r=res.get(e.pop('use'),''); v=e.pop('verb'); c=e['text']; term=list(dict.fromkeys(x for m in re.findall(r'"address"\s*:\s*"(t[0-9a-z]+)"|"terminal"\s*:\s*"(t[0-9a-z]+)"|^(t[0-9a-z]{2,4}) [\w-]+(?: live)?$',r,re.M) for x in m if x))
@@ -187,28 +238,41 @@ def extract(sid,until=None,offline=False,asof=False):
             try: g=json.loads(r); live=(g.get('status') or {}).get('state')=='working'
             except ValueError: pass
         S.append(dict(t=now,who='別のペイン',kind='今の状態',pane=p['n'],spans=spans,done=fin,alive=bool(z and not fin and(live or (now-z).total_seconds()<600)),last=(z or now).isoformat(timespec='seconds'),text=state(not fin and(live or (now-z).total_seconds()<600),fin,z,f'「{p["name"]}」は')+tail if z else f'「{p["name"]}」の状態は確かめられない。渡したのは '+when(next(e['t'] for e in E if e.get('pane')==p['n']))))
-    if not offline:
-        me=run('gh','api','user','--jq','.login').stdout.strip()
-        prs=[m for e in E if e['kind'] in('操作','発言') for m in re.findall(r'(?:PR|pull/)\s?#?(\d{1,5})\b',e['text'])]
-        for k in list(dict.fromkeys(reversed(prs)))[:8]: # 直近に触れた8件まで
-            r=run('gh','pr','view',k,'--json','state,title,isDraft,mergedAt,closedAt,createdAt,mergedBy')
-            if r.returncode!=0: continue
-            g=json.loads(r.stdout); z=g.get('mergedAt') or g.get('closedAt')
-            if asof:
-                if at(g['createdAt'])>until: continue
-                if not z or at(z)>until: z=None; g.update(state='OPEN',mergedAt=None,closedAt=None,isDraft=draft(k,until,g))
-                else: g['isDraft']=False
-            if z and at(z)>=E[0]['t'] and(not until or at(z)<=until): E.append(dict(t=at(z),who='GitHub',kind='マージ' if g.get('mergedAt') else '閉じた',text=f'PR #{k}「{g["title"]}」が'+('マージされた' if g.get('mergedAt') else '閉じられた'),by=account(g.get('mergedBy'),me)))
-            S.append(dict(t=now,who='GitHub',kind='今の状態',text=f'PR #{k}「{g["title"]}」は '+('Draft' if g['isDraft'] else {'OPEN':'レビュー待ち','MERGED':'マージ済み','CLOSED':'閉じた'}.get(g['state'],g['state']))))
+    base=origin(cwd) or origin(os.getcwd()); home={p['n']:origin(H[p['file']][1]) if p['file'] in H else None for p in panes}
+    for e in E+S: e['refs']=refs(e['text'],home.get(e.get('pane')) or base,base)
+    A=collect([r for r in said_by if not until or r[0]<=until],heard)
+    for q in A: q['refs']=refs(q['text'],home.get(q['by']) or base,base)
+    # 確かめるのは、尋ねた項目、人間の発言、操作、渡した依頼、それぞれの最後の返答に出てくる番号。途中の報告で触れただけのものは、番号だけを控える
+    N={}; near={}
+    late=max((e['t'] for e in E if e['kind']=='返答'),default=None)
+    for e in E+S+A:
+        w=e.get('kind') in(None,'発言','操作','渡す','渡した先への発言','今の状態') or e.get('kind')=='返答' and e['t']==late
+        for k in e['refs']: N[k]=max(e['t'],N.get(k,e['t'])); (near.__setitem__(k,max(e['t'],near.get(k,e['t']))) if w else 0)
+    near=sorted(near,key=near.get,reverse=True)[:60]; G,me=({},None) if offline else github(near,base); info={}
+    word=' '.join(e['text'] for e in E+S)
+    for k in sorted(N,key=N.get,reverse=True):
+        g=G.get(k); r,_,n=k.rpartition('#'); r=r or base
+        if g is None and G and k in near: continue # GitHub に無い番号
+        kind=('PR' if g['__typename']=='PullRequest' else 'Issue') if g else 'Issue' if re.search(rf'[Ii]ssues?(?:\s*#?|/){n}\b',word) else 'PR' if re.search(rf'(?:PR\s*#?|pull/){n}\b',word) else ''
+        info[k]=dict(kind=kind,url=f'https://github.com/{r}/issues/{n}' if r else '')
+        if not g: continue
+        if asof:
+            if at(g['createdAt'])>until: del info[k]; continue
+            z=g.get('mergedAt') or g.get('closedAt')
+            if not z or at(z)>until: g.update(state='OPEN',mergedAt=None,closedAt=None); g['isDraft']=draft(r,n,until,g) if kind=='PR' else None
+        z=g.get('mergedAt') or g.get('closedAt'); name=f'{kind} {"" if r==base else r}#{n}「{g["title"]}」'; st='マージ済み' if g.get('mergedAt') else '閉じた' if z else 'Draft' if g.get('isDraft') else 'レビュー待ち' if kind=='PR' else '未完了'
+        info[k].update(title=g['title'],state=st,closed=at(z).isoformat(timespec='seconds') if z else None)
+        if z and at(z)>=E[0]['t'] and(not until or at(z)<=until): E.append(dict(t=at(z),who='GitHub',kind='マージ' if g.get('mergedAt') else '閉じた',text=name+('がマージされた' if g.get('mergedAt') else 'が閉じられた'),by=account(g.get('mergedBy'),me),refs=[k]))
+        elif not z: S.append(dict(t=now,who='GitHub',kind='今の状態',text=f'{name}は {st}',refs=[k]))
     E.sort(key=lambda e:e['t'])
-    S.append(dict(t=now,who='このセッション',kind='今の状態',alive=last_kind!='返答' and (now-end).total_seconds()<600,last=end.isoformat(timespec='seconds'),text=state(last_kind!='返答' and (now-end).total_seconds()<600,last_kind=='返答',end,'このセッションは')))
+    S.append(dict(t=now,who='このセッション',kind='今の状態',refs=[],alive=last_kind!='返答' and (now-end).total_seconds()<600,last=end.isoformat(timespec='seconds'),text=state(last_kind!='返答' and (now-end).total_seconds()<600,last_kind=='返答',end,'このセッションは')))
     c={'H':0,'S':0,'E':0}
     for e in E+S:
         k={'発言':'H','今の状態':'S'}.get(e['kind'],'E'); c[k]+=1; e['id']=k+str(c[k]); e['t']=e['t'].isoformat(timespec='seconds')
-    Q=[dict(id=f'Q{i+1}',t=q['t'].isoformat(timespec='seconds'),pane=q['by'],text=q['text']) for i,q in enumerate(collect([r for r in said_by if not until or r[0]<=until],heard))]
+    Q=[dict(id=f'Q{i+1}',t=q['t'].isoformat(timespec='seconds'),pane=q['by'],text=q['text'],refs=q['refs']) for i,q in enumerate(A)]
     for e in E: # 選択肢の質問に答えたときは、質問ごとに1項目にする
-        if e.get('said'): Q+=[dict(id=f'Q{len(Q)+1+i}',t=e['t'],pane=0,text=x[:160],ans=e['id']) for i,x in enumerate(re.split(r'\n(?=質問「)',e['text']))]
-    return dict(sid=sid,asks=Q,until=until and until.isoformat(),checked=now.isoformat(timespec='seconds'),counts=n,panes=[dict(n=p['n'],name=p['name'],found=bool(p['file']),sid=os.path.basename(p['file'])[:8] if p['file'] else '') for p in panes],events=E+S)
+        if e.get('said'): Q+=[dict(id=f'Q{len(Q)+1+i}',t=e['t'],pane=0,text=x[:160],refs=refs(x,base,base),ans=e['id']) for i,x in enumerate(re.split(r'\n(?=質問「)',e['text']))]
+    return dict(sid=sid,refs=info,asks=Q,until=until and until.isoformat(),checked=now.isoformat(timespec='seconds'),counts=n,panes=[dict(n=p['n'],name=p['name'],found=bool(p['file']),sid=os.path.basename(p['file'])[:8] if p['file'] else '') for p in panes],events=E+S)
 if __name__=='__main__':
     P=argparse.ArgumentParser(); P.add_argument('sid'); P.add_argument('out'); P.add_argument('--until'); P.add_argument('--offline',action='store_true'); P.add_argument('--asof',action='store_true',help='今の状態も --until の時刻のものにする'); A=P.parse_args()
     r=extract(A.sid,A.until,A.offline,A.asof)
